@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# build_apk – Flutter Android release build con validación de dependencias -rm
+# -----------------------------------------------------------------------------
+set -euo pipefail
+
+die() { echo "❌  $*" >&2; exit 1; }
+
+###############################################################################
+# validate_deps – Se asegura de que los refs terminen en -rm (mobile)
+###############################################################################
+validate_deps() {
+  local PLATFORM_SUFFIX="-rm"
+  local ALT_SUFFIX="-rw"
+
+  echo "▶  Verificando que las dependencias usen '$PLATFORM_SUFFIX'…"
+  local WRONG_LINES
+  WRONG_LINES=$(grep -nE "ref: .*${ALT_SUFFIX}\b" pubspec.yaml || true)
+
+  [[ -z "$WRONG_LINES" ]] && { echo "✅  Dependencias correctas"; return 0; }
+
+  echo "⚠️   Se hallaron refs con '$ALT_SUFFIX':"
+  echo "$WRONG_LINES" | sed 's/^/   • /'
+
+  echo "↻  Corrigiendo desde README.md…"
+  local README_MAP
+  README_MAP=$(awk '/Dependencias con Ramas Específicas/{flag=1;next}/```/{flag=0}flag' README.md || true) \
+    || die "No se pudo leer README.md"
+
+  while IFS= read -r LINE; do
+    local LINE_NUM PKG REF_BAD REF_GOOD
+    LINE_NUM=$(echo "$LINE" | cut -d: -f1)
+    PKG=$(awk "NR==$LINE_NUM" pubspec.yaml | grep -oE "^[[:space:]]*[a-zA-Z0-9_-]+")
+    REF_BAD=$(echo "$LINE" | grep -oE "rc-[0-9.]+${ALT_SUFFIX}")
+    REF_GOOD=$(echo "$README_MAP" | grep -E "^${PKG}:" | \
+               grep -oE "rc-[0-9.]+${PLATFORM_SUFFIX}" | head -n1)
+
+    [[ -z "$REF_GOOD" ]] && die "No se encontró ref de reemplazo para $PKG"
+    echo "   • $PKG: $REF_BAD → $REF_GOOD"
+    sed -i "s/${REF_BAD}/${REF_GOOD}/" pubspec.yaml
+  done <<<"$WRONG_LINES"
+
+  echo "▶  Descargando dependencias corregidas…"
+  flutter pub get || die "flutter pub get falló"
+  echo "✅  Dependencias actualizadas"
+}
+
+###############################################################################
+# MAIN
+###############################################################################
+validate_deps            # paso 4-7
+
+# Leer versión
+VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}') || die "No se pudo leer versión"
+BUILD_NAME=${VERSION%%+*}
+BUILD_NUMBER=${VERSION##*+}
+SAFE_VERSION=${VERSION//+/_}
+TIMESTAMP=$(date '+%Y%m%d_%H%M%S')
+APP_PREFIX="${APP_PREFIX:-cetym_app}"
+OUTPUT_DIR="build/app/outputs/flutter-apk"
+OUTPUT_FILE="${OUTPUT_DIR}/${APP_PREFIX}_${SAFE_VERSION}_${TIMESTAMP}.apk"
+
+echo "▶  Actualizando dependencias Flutter…"
+flutter pub upgrade
+flutter pub get
+
+echo "▶  Compilando APK release…"
+flutter build apk --release \
+  --build-name="$BUILD_NAME" \
+  --build-number="$BUILD_NUMBER" \
+  --no-tree-shake-icons
+
+echo "▶  Renombrando artefacto…"
+mkdir -p "$OUTPUT_DIR"
+cp "${OUTPUT_DIR}/app-release.apk" "$OUTPUT_FILE"
+
+###############################################################################
+# Verificación final
+###############################################################################
+if [[ -f "$OUTPUT_FILE" ]]; then
+  echo "🎉  Build exitosa: $OUTPUT_FILE"
+  (xdg-open "$(dirname "$OUTPUT_FILE")" >/dev/null 2>&1 & ) || true
+  exit 0
+else
+  die "Build terminó sin generar $OUTPUT_FILE"
+fi

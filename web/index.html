@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="$FLUTTER_BASE_HREF">
+ <script src="https://unpkg.com/@zxing/library@0.19.1" type="application/javascript"></script>
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="A new Flutter project.">
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="yerba_mate_app">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>yerba_mate_app</title>
+  <link rel="manifest" href="manifest.json">
+
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background-color: #4CAF50;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      font-family: 'Roboto', sans-serif;
+    }
+    
+    .loading-container {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      transition: opacity 0.5s ease-out;
+    }
+    
+    .logo-container {
+      width: 120px;
+      height: 120px;
+      position: relative;
+      margin-bottom: 24px;
+    }
+    
+    .logo {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+    }
+    
+    .spinner {
+      position: absolute;
+      width: 140px;
+      height: 140px;
+      top: -10px;
+      left: -10px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.1);
+      border-top-color: #FFFFFF;
+      animation: spin 1s linear infinite;
+    }
+    
+    .loading-text {
+      color: white;
+      font-size: 18px;
+      margin-top: 16px;
+      font-weight: 500;
+    }
+    
+    .app-name {
+      color: white;
+      font-size: 24px;
+      font-weight: bold;
+      margin-bottom: 8px;
+    }
+    
+    @keyframes spin {
+      0% { transform: rotate(0deg); }
+      100% { transform: rotate(360deg); }
+    }
+    
+    .hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+  </style>
+  <script>
+    // PDF.js configuration required by the pdf_render package
+    // These paths point to assets copied from the package during build
+    var pdfRenderOptions = {
+        pdfJsSrc: 'assets/packages/pdf_render/assets/pdf.js',
+        // This provides the path to the character maps needed by PDF.js
+        cMapUrl: 'assets/packages/pdf_render/assets/cmaps/',
+        standardFontDataUrl: 'assets/packages/pdf_render/assets/standard_fonts/'
+    };
+  </script>
+</head>
+<body>
+  <!-- Splash screen container -->
+  <div id="loading-container" class="loading-container">
+    <div class="logo-container">
+      <img src="icons/Icon-192.png" class="logo" alt="App Logo">
+      <div class="spinner"></div>
+    </div>
+    <div class="app-name">Yerba Mate App</div>
+    <div id="loading-text" class="loading-text">Cargando aplicación...</div>
+  </div>
+
+  <script>
+    // Inline Flutter bootstrap JS (will be replaced at build time)
+    {{flutter_js}}
+    {{flutter_build_config}}
+    
+    // Get loading elements
+    const loadingContainer = document.getElementById('loading-container');
+    const loadingText = document.getElementById('loading-text');
+    
+    // Initialize Flutter with proper loading indicators
+    _flutter.loader.load({
+      onEntrypointLoaded: async function(engineInitializer) {
+        loadingText.textContent = "Inicializando...";
+        const appRunner = await engineInitializer.initializeEngine();
+        
+        loadingText.textContent = "¡Listo!";
+        
+        // Run the app and remove loading screen with animation
+        await appRunner.runApp();
+        
+        // Wait for the first frame to be rendered before hiding splash
+        window.addEventListener('flutter-first-frame', function() {
+          loadingContainer.classList.add('hidden');
+          setTimeout(function() {
+            loadingContainer.remove();
+          }, 500);
+        });
+      }
+    });
+  </script>
+
+  <!-- Original scripts -->
+  <script src="cdm_scrip.js" defer></script>
+  <script src="validacion.js" defer></script>
+  <script type="module" async>
+    import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.9.155/pdf.min.mjs';
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.9.155/pdf.worker.min.mjs";
+  </script>
+</body>
+</html>

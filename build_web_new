@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# build_web – actualiza dependencias, compila Flutter Web con versioning
+# y comprime la salida lista para subir.
+set -euo pipefail
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 0. Leer la versión del pubspec.yaml  (formato 1.2.3+4)
+# ──────────────────────────────────────────────────────────────────────────────
+VERSION=$(grep -E '^version:' pubspec.yaml | awk '{print $2}')
+[[ -z "$VERSION" ]] && { echo "❌ No se encontró 'version:' en pubspec.yaml"; exit 1; }
+echo "🔖 Versión detectada: $VERSION"
+
+#  para nombres de archivo/sed reemplazamos '+' por '_'  → 1.2.3_4
+SAFE_VERSION=${VERSION//+/_}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 0.1. Validación de ramas de dependencias para compilación web
+# ──────────────────────────────────────────────────────────────────────────────
+check_dependency_branch() {
+    if grep -q "ref:.*-rw" pubspec.yaml; then
+        echo "web"
+    elif grep -q "ref:.*-rm" pubspec.yaml; then
+        echo "mobile"
+    else
+        echo "mixed"
+    fi
+}
+
+switch_to_web_dependencies() {
+    echo "🔄 Cambiando dependencias a rama web (-rw)..."
+    
+    # Cambios específicos basados en README.md
+    sed -i 's/ref: rc-3\.3\.1-rm/ref: rc-3.3.1-rw/' pubspec.yaml  # api_rest_flutter
+    sed -i 's/ref: rc-4\.0\.0-rm/ref: rc-4.0.0-rw/' pubspec.yaml  # auth_api_rest
+    sed -i 's/ref: rc-1\.2\.2-rm/ref: rc-1.2.2-rw/' pubspec.yaml  # flutter_crud_esquemas_dynamicos
+    sed -i 's/ref: rc-1\.7\.0-rm/ref: rc-1.6.2-rw/' pubspec.yaml  # flutter_tflite (cambio de versión también)
+    sed -i 's/ref: rc-1\.6\.2-rm/ref: rc-1.6.2-rw/' pubspec.yaml  # flutter_tflite (alternativo)
+    sed -i 's/ref: rc-1\.2\.0-rm/ref: rc-1.2.0-rw/' pubspec.yaml  # funciones_servicios_dart_flutter
+    
+    echo "✅ Dependencias cambiadas a rama web (-rw)"
+}
+
+validate_build_success() {
+    echo "🔍 Validando éxito de compilación..."
+    
+    # Verificar que el archivo ZIP fue creado
+    if [[ -f "$1" ]]; then
+        local archive_size=$(stat -f%z "$1" 2>/dev/null || stat -c%s "$1" 2>/dev/null || echo "0")
+        if [[ $archive_size -gt 1048576 ]]; then  # > 1MB
+            echo "✅ Compilación web exitosa: $1 ($(numfmt --to=iec $archive_size 2>/dev/null || echo "${archive_size} bytes"))"
+            return 0
+        else
+            echo "❌ Archivo ZIP muy pequeño ($archive_size bytes), posible error en compilación"
+            return 1
+        fi
+    else
+        echo "❌ No se generó el archivo ZIP de salida: $1"
+        return 1
+    fi
+}
+
+echo "🔍 Verificando ramas de dependencias..."
+CURRENT_BRANCH=$(check_dependency_branch)
+
+case "$CURRENT_BRANCH" in
+    "web")
+        echo "✅ Dependencias ya están en rama web (-rw) - Procediendo con compilación..."
+        ;;
+    "mobile")
+        echo "⚠️  Dependencias en rama mobile (-rm) detectadas"
+        echo "📖 Consultando README.md para referencias web y cambiando automáticamente..."
+        switch_to_web_dependencies
+        echo "🔄 Reiniciando proceso con dependencias web..."
+        ;;
+    "mixed")
+        echo "⚠️  Dependencias en estado mixto - Normalizando a rama web..."
+        switch_to_web_dependencies
+        ;;
+esac
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 1. Dependencias
+# ──────────────────────────────────────────────────────────────────────────────
+echo "📦 Actualizando dependencias (pub upgrade / get)…"
+flutter pub upgrade
+flutter pub get
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 2. Build con --dart-define
+# ──────────────────────────────────────────────────────────────────────────────
+echo "🔧 Compilando Flutter Web (APP_VERSION=$VERSION)…"
+flutter build web --no-tree-shake-icons --release \
+  --dart-define=APP_VERSION="$VERSION" 2>&1 | \
+  grep -E "Compiling|Building|Succeeded|FAIL|Failure|Error|Exception"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 3. Parchear flutter_service_worker.js
+# ──────────────────────────────────────────────────────────────────────────────
+SW_FILE="build/web/flutter_service_worker.js"
+if [[ -f "$SW_FILE" ]]; then
+  echo "🛠  Parcheando Service Worker…"
+  # • Cambiar nombre de la caché
+  sed -i \
+    "s|const CACHE_NAME = 'flutter-app-cache'|const CACHE_NAME = 'flutter-app-cache-v$SAFE_VERSION'|" \
+    "$SW_FILE"
+
+  # • Asegurar activación inmediata
+  if ! grep -q "skipWaiting()" "$SW_FILE"; then
+    echo -e "\nself.skipWaiting();\nself.clients.claim();" >> "$SW_FILE"
+  fi
+else
+  echo "⚠️  No se encontró $SW_FILE – ¿cambió de nombre?"
+fi
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 4. Inyectar/actualizar <meta name="app-version"> en index.html
+# ──────────────────────────────────────────────────────────────────────────────
+INDEX_FILE="build/web/index.html"
+if [[ -f "$INDEX_FILE" ]]; then
+  echo "🔖 Inyectando meta app-version en index.html…"
+  if grep -q 'name="app-version"' "$INDEX_FILE"; then
+    # ya existe → lo actualizamos
+    sed -i \
+      "s|<meta name=\"app-version\" content=\"[^\"]*\"|<meta name=\"app-version\" content=\"$VERSION\"|" \
+      "$INDEX_FILE"
+  else
+    # no existe → lo insertamos antes del <meta charset…>
+    sed -i \
+      "0,/<meta charset=/s|<meta charset|<meta name=\"app-version\" content=\"$VERSION\">\n  <meta charset|" \
+      "$INDEX_FILE"
+  fi
+else
+  echo "⚠️  No se encontró $INDEX_FILE"
+fi
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 5. Comprimir resultado
+# ──────────────────────────────────────────────────────────────────────────────
+BUILD_DIR="build"
+TIMESTAMP=$(date '+%Y%m%d_%H%M%S')
+ARCHIVE_NAME="cetym_web_${SAFE_VERSION}_${TIMESTAMP}.zip"
+ARCHIVE_PATH="${BUILD_DIR}/${ARCHIVE_NAME}"
+
+echo "📦 Comprimiendo build/web → ${ARCHIVE_PATH}"
+(cd "$BUILD_DIR" && zip -rq "$ARCHIVE_NAME" web)
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 6. Validación final de éxito
+# ──────────────────────────────────────────────────────────────────────────────
+if validate_build_success "$ARCHIVE_PATH"; then
+    echo "✅ Listo: ${ARCHIVE_PATH}"
+    xdg-open "$BUILD_DIR" >/dev/null 2>&1 &
+else
+    echo "❌ La compilación web falló - Revisar logs anteriores"
+    exit 1
+fi
+

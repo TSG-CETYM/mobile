@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# -----------------------------------------------------------------------------
+# build_web – Flutter Web release build con validación de dependencias -rw
+# -----------------------------------------------------------------------------
+set -euo pipefail
+
+die() { echo "❌  $*" >&2; exit 1; }
+
+###############################################################################
+# validate_deps – Se asegura de que los refs terminen en -rw (web)
+###############################################################################
+validate_deps() {
+  local PLATFORM_SUFFIX="-rw"
+  local ALT_SUFFIX="-rm"
+
+  echo "▶  Verificando que las dependencias usen '$PLATFORM_SUFFIX'…"
+  local WRONG_LINES
+  WRONG_LINES=$(grep -nE "ref: .*${ALT_SUFFIX}\b" pubspec.yaml || true)
+
+  [[ -z "$WRONG_LINES" ]] && { echo "✅  Dependencias correctas"; return 0; }
+
+  echo "⚠️   Se hallaron refs con '$ALT_SUFFIX':"
+  echo "$WRONG_LINES" | sed 's/^/   • /'
+
+  echo "↻  Corrigiendo desde README.md…"
+  local README_MAP
+  README_MAP=$(awk '/Dependencias con Ramas Específicas/{flag=1;next}/```/{flag=0}flag' README.md || true) \
+    || die "No se pudo leer README.md"
+
+  while IFS= read -r LINE; do
+    local LINE_NUM PKG REF_BAD REF_GOOD
+    LINE_NUM=$(echo "$LINE" | cut -d: -f1)
+    PKG=$(awk "NR==$LINE_NUM" pubspec.yaml | grep -oE "^[[:space:]]*[a-zA-Z0-9_-]+")
+    REF_BAD=$(echo "$LINE" | grep -oE "rc-[0-9.]+${ALT_SUFFIX}")
+    REF_GOOD=$(echo "$README_MAP" | grep -E "^${PKG}:" | \
+               grep -oE "rc-[0-9.]+${PLATFORM_SUFFIX}" | head -n1)
+
+    [[ -z "$REF_GOOD" ]] && die "No se encontró ref de reemplazo para $PKG"
+    echo "   • $PKG: $REF_BAD → $REF_GOOD"
+    sed -i "s/${REF_BAD}/${REF_GOOD}/" pubspec.yaml
+  done <<<"$WRONG_LINES"
+
+  echo "▶  Descargando dependencias corregidas…"
+  flutter pub get || die "flutter pub get falló"
+  echo "✅  Dependencias actualizadas"
+}
+
+###############################################################################
+# MAIN
+###############################################################################
+validate_deps            # paso 4-7
+
+# Leer versión
+VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}') || die "No se pudo leer versión"
+SAFE_VERSION=${VERSION//+/_}
+TIMESTAMP=$(date '+%Y%m%d_%H%M%S')
+APP_PREFIX="${APP_PREFIX:-cetym_web}"
+BUILD_DIR="build/web"
+ARCHIVE_NAME="build/${APP_PREFIX}_${SAFE_VERSION}_${TIMESTAMP}.zip"
+
+echo "▶  Actualizando dependencias Flutter…"
+flutter pub upgrade
+flutter pub get
+
+echo "▶  Compilando Flutter Web release…"
+flutter build web --release \
+  --dart-define=APP_VERSION="$VERSION" \
+  --no-tree-shake-icons
+
+echo "▶  Parcheando Service Worker e index.html…"
+SW_FILE="${BUILD_DIR}/flutter_service_worker.js"
+if [[ -f "$SW_FILE" ]]; then
+  sed -i "s|CACHE_NAME = .*|CACHE_NAME = 'app-cache-${SAFE_VERSION}';|" "$SW_FILE"
+  sed -i '/skipWaiting()/d' "$SW_FILE"
+  echo "self.skipWaiting();" >> "$SW_FILE"
+fi
+
+INDEX_FILE="${BUILD_DIR}/index.html"
+if [[ -f "$INDEX_FILE" ]]; then
+  grep -q 'name="app-version"' "$INDEX_FILE" || \
+    sed -i "s|<head>|<head>\n  <meta name=\"app-version\" content=\"${VERSION}\">|" "$INDEX_FILE"
+fi
+
+echo "▶  Creando ZIP…"
+(cd build && zip -r "$(basename "$ARCHIVE_NAME")" "web") >/dev/null
+
+###############################################################################
+# Verificación final
+###############################################################################
+if [[ -f "$ARCHIVE_NAME" ]]; then
+  echo "🎉  Build Web exitosa: $ARCHIVE_NAME"
+  (xdg-open "$(dirname "$ARCHIVE_NAME")" >/dev/null 2>&1 & ) || true
+  exit 0
+else
+  die "Build Web no generó $ARCHIVE_NAME"
+fi

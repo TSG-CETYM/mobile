@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "245183640143",
+    "project_id": "cetym-db960",
+    "storage_bucket": "cetym-db960.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:245183640143:android:b3d2492d48abd50edbf03a",
+        "android_client_info": {
+          "package_name": "ar.cetym.app.yerba_mate_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDUHgvFip_qSld9OJE5d4-CnUBxaMQPZWE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

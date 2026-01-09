@@ -1,0 +1,724 @@
+import 'dart:convert';
+import 'dart:developer';
+import 'package:api_rest_flutter_mobile/api_rest.dart';
+import 'package:api_rest_flutter_mobile/util/utils_data_api_rest.dart';
+import 'package:bloc/bloc.dart';
+import 'package:equatable/equatable.dart';
+import 'package:flutter_data_cloud_provider/flutter_data_cloud_provider.dart';
+import 'package:flutter_models_provider/global/environment.dart';
+import 'package:flutter_models_provider/model/campo_esquema_model.dart';
+import 'package:flutter_models_provider/model/objectbox/coleccion_objectbox_model.dart';
+import 'package:flutter_models_provider/model/paginado_model.dart';
+import 'package:flutter_utils_providers/flutter_utils_providers.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
+import 'package:yerba_mate_app/data/data_provider.dart';
+import 'package:yerba_mate_app/global/environment.dart';
+part 'estacionamiento_ymc_fin_event.dart';
+part 'estacionamiento_ymc_fin_state.dart';
+class EstacionamientoYmcFinBloc
+    extends Bloc<EstacionamientoYmcFinEvent, EstacionamientoYmcFinState> {
+  static const String blocOnInitEstacionamientoYmcFin =
+      'OnInitEstacionamientoYmcFin';
+  static const String blocOnNuevoEstacionamientoYmcFin =
+      'OnNuevoEstacionamientoYmcFin';
+  static const String blocOnObtenerEstacionamientoYmcFin =
+      'OnObtenerEstacionamientoYmcFin';
+  static const String
+  blocOnEstableceIdsOrigenNuevaTransaccionEstacionamientoYmcFin =
+      'OnEstableceIdsOrigenNuevaTransaccionEstacionamientoYmcFin';
+  static const String blocOnValidaEstacionamientoYmcFin =
+      'OnValidaEstacionamientoYmcFin';
+  static const String blocOnGuardarEstacionamientoYmcFin =
+      'OnGuardarEstacionamientoYmcFin';
+  static const String blocOnFinalizaIsWorkingContinuoYmcFin =
+      'OnFinalizaIsWorkingContinuoYmcFin';
+  final ApiRest apiRest;
+  final UtilsDataApiRest utilsDataApiRest;
+  EstacionamientoYmcFinBloc({
+    required this.apiRest,
+    required this.utilsDataApiRest,
+  }) : super(EstacionamientoYmcFinState()) {
+    on<OnInitEstacionamientoYmcFin>(_onInitEstacionamientoYmcFin);
+    on<OnNuevoEstacionamientoYmcFin>(_onNuevoEstacionamientoYmcFin);
+    on<OnObtenerEstacionamientoYmcFin>(_onObtenerEstacionamientoYmcFin);
+    on<OnEstableceIdsOrigenNuevaTransaccionEstacionamientoYmcFin>(
+      _onEstableceIdsOrigenNuevaTransaccionEstacionamientoYmcFin,
+    );
+    on<OnValidaEstacionamientoYmcFin>(_onValidaEstacionamientoYmcFin);
+    on<OnGuardarEstacionamientoYmcFin>(_onGuardarEstacionamientoYmcFin);
+    on<OnFinalizaIsWorkingContinuoYmcFin>(_onFinalizaIsWorkingContinuoYmcFin);
+    on<OnFiltrarPorFecha>(_onFiltrarPorFecha);
+  }
+  bool _checkColeccionIsSet(String actionName) {
+    if (state.coleccion.isEmpty) {
+      log('No se ha establecido la colección. Acción: $actionName');
+      return false;
+    }
+    return true;
+  }
+  Future<void> _handleAction(
+    String actionName,
+    Emitter<EstacionamientoYmcFinState> emit,
+    Future<void> Function() actionBody,
+  ) async {
+    if (state.isWorkingAccion[actionName] == true) return;
+    final newWorkingAccion = {...state.isWorkingAccion, actionName: true};
+    try {
+      emit(
+        state.copyWith(
+          isWorking: newWorkingAccion.values.any((isWorking) => isWorking),
+          isWorkingAccion: newWorkingAccion,
+          accion: actionName,
+          error: '',
+          msj: '',
+        ),
+      );
+      await actionBody();
+    } catch (e, stackTrace) {
+      await Sentry.captureException(e, stackTrace: stackTrace);
+      log('Error ($actionName): ${e.toString()}');
+      emit(state.copyWith(error: e.toString(), msj: '', accion: actionName));
+    } finally {
+      final doneWorkingAccion = {...state.isWorkingAccion, actionName: false};
+      emit(
+        state.copyWith(
+          isWorking: doneWorkingAccion.values.any((isWorking) => isWorking),
+          isWorkingAccion: doneWorkingAccion,
+          accion: actionName,
+        ),
+      );
+    }
+  }
+  Future<void> _onInitEstacionamientoYmcFin(
+    OnInitEstacionamientoYmcFin event,
+    Emitter<EstacionamientoYmcFinState> emit,
+  ) async {
+    await _handleAction(blocOnInitEstacionamientoYmcFin, emit, () async {
+      final esquema = await apiRest.obtieneEsquema(
+        valor: Environment.coleccionTransaccion,
+      );
+      await apiRest.cloudDb.eliminaCacheInCacheShpProvider(
+        Environment.coleccionTransaccion,
+      );
+      emit(
+        state.copyWith(
+          coleccion: Environment.coleccionTransaccion,
+          idFuncionBackend: Environment.idFuncionBackendProcesoAtomicoYerba,
+          esquema: esquema,
+          data: <String, dynamic>{},
+          lstData: [],
+          error: '',
+          msj: '',
+          fDesde: '',
+          fHasta: '',
+        ),
+      );
+    });
+  }
+  Future<void> _onNuevoEstacionamientoYmcFin(
+    OnNuevoEstacionamientoYmcFin event,
+    Emitter<EstacionamientoYmcFinState> emit,
+  ) async {
+    if (!_checkColeccionIsSet(blocOnNuevoEstacionamientoYmcFin)) return;
+    await _handleAction(blocOnNuevoEstacionamientoYmcFin, emit, () async {
+      final perfilUsuarioLogueado = DataProvider.determinaPerfilUsuario(
+        event.usuarioAuth,
+      );
+      if (!perfilUsuarioLogueado.contains(PerfilUsuario.estacionador.valor)) {
+        throw Exception(
+          'El Usuario Logueado no tiene un perfil válido para Finalizar el Estacionamiento (no es Estacionador).',
+        );
+      }
+      final Map<String, dynamic> data = {
+        ...FlutterUtilsProvider.generaMapaConCampos(state.esquema, true, true, [
+          Environment.transaccionKeyEstacionamientoFin,
+        ]),
+      };
+      FlutterUtilsProvider.actualizarValorInData(
+        FlutterUtilsProvider.descomponerKey(Environment.transaccionKeyProducto),
+        data[EnvironmentApiRest.data],
+        TipoProducto.yerbaMateEstacionada.valor,
+      );
+      FlutterUtilsProvider.actualizarValorInData(
+        FlutterUtilsProvider.descomponerKey(
+          Environment.transaccionKeyEstadoProcesamiento,
+        ),
+        data[EnvironmentApiRest.data],
+        ProcesosIndustriales.estacionado.clave,
+      );
+      await utilsDataApiRest.obtenerDataAdicionalRegistro(
+        state.esquema,
+        data[EnvironmentApiRest.data],
+      );
+      data[EnvironmentApiRest.coleccion] = state.coleccion;
+      emit(
+        state.copyWith(
+          data: data,
+          lstOrigen: [],
+          listaIdCantidadParaFinalizarEstacionamiento: [],
+          idPropietario: '',
+        ),
+      );
+    });
+  }
+  Future<void> _onObtenerEstacionamientoYmcFin(
+    OnObtenerEstacionamientoYmcFin event,
+    Emitter<EstacionamientoYmcFinState> emit,
+  ) async {
+    if (!_checkColeccionIsSet(blocOnObtenerEstacionamientoYmcFin)) {
+      return;
+    }
+    await _handleAction(blocOnObtenerEstacionamientoYmcFin, emit, () async {
+      final Map<String, dynamic> paramsPrestablecidos = {};
+      paramsPrestablecidos[Environment.transaccionKeyIdAdministrador] =
+          apiRest.cloudDb.dataShpProvider.idColeccionAuth;
+      paramsPrestablecidos[Environment.transaccionKeyProducto] =
+          TipoProducto.yerbaMateCanchada.valor;
+      paramsPrestablecidos[Environment.transaccionKeyEstadoProcesamiento] =
+          ProcesosIndustriales.estacionamientoInicio.clave;
+      paramsPrestablecidos[EnvironmentApiRest.estado] =
+          EstadoRegistro.activo.valor;
+      final Map<String, dynamic> query = {
+        ...paramsPrestablecidos,
+        ...event.params,
+      };
+      final (
+        :params,
+        :limit,
+        :paginacionModel,
+        :skipActual,
+        :argsLocalBD,
+      ) = await utilsDataApiRest.establecerParametrosConsulta(
+        operador: OperadorLogicoMongo.and,
+        esquema: state.esquema,
+        paramsConsulta: query,
+        avanPage: event.avanPage,
+        paginado: state.paginado,
+        soloColeccionesOrigen: true,
+        origenColeccion: Environment.origenColeccion,
+      );
+      final (:rtaConsultaApi, :lstData) = await utilsDataApiRest
+          .obtenerDataBloc(
+            esquema: state.esquema,
+            params: Environment.consultaFecha(
+              fDesde: state.fDesde,
+              fHasta: state.fHasta,
+              paramsConsulta: params,
+            ),
+            limit: limit,
+            skipActual: skipActual,
+            argsLocalBD: argsLocalBD,
+            coleccion: state.coleccion,
+          );
+      final updatedPaginado = paginacionModel.copyWith(
+        params: query,
+        limit: limit,
+        totalItems: rtaConsultaApi[EnvironmentApiRest.totalItems],
+        subTotal: (limit * skipActual) + lstData.length,
+        skip: (rtaConsultaApi[EnvironmentApiRest.data].isNotEmpty)
+            ? skipActual
+            : null,
+      );
+      final lstDataActualizada = utilsDataApiRest.formateaRespuesta(
+        lstData,
+        state.esquema,
+      );
+      log(lstDataActualizada.toString());
+      for (final element in lstDataActualizada) {
+        CloudDb.logDebug(
+          'La data de elemento es: ${element[EnvironmentApiRest.data]}',
+        );
+      }
+      final List<Map<String, dynamic>> lstDataFinal =
+          event.avanPage == AvanPage.initial
+          ? lstDataActualizada
+          : [...state.lstData, ...lstDataActualizada];
+      emit(state.copyWith(lstData: lstDataFinal, paginado: updatedPaginado));
+    });
+  }
+  Future<void> _onEstableceIdsOrigenNuevaTransaccionEstacionamientoYmcFin(
+    OnEstableceIdsOrigenNuevaTransaccionEstacionamientoYmcFin event,
+    Emitter<EstacionamientoYmcFinState> emit,
+  ) async {
+    if (!_checkColeccionIsSet(
+      blocOnEstableceIdsOrigenNuevaTransaccionEstacionamientoYmcFin,
+    )) {
+      return;
+    }
+    await _handleAction(
+      blocOnEstableceIdsOrigenNuevaTransaccionEstacionamientoYmcFin,
+      emit,
+      () async {
+        final idsOrigen = <String>[];
+        String idPropietario = '',
+            idPlantaEstacionado = '',
+            idDeposito = '',
+            fechaInicio = '';
+        double cantidadTotal = 0;
+        String fechaMasNueva = '', fechaElaboracion = '';
+        for (final item in event.listaIdCantidadParaFinalizarEstacionamiento) {
+          final id = item[Environment.transferenciaIdTransaccion];
+          final cantidad = double.tryParse(
+            '${item[Environment.transaccionKeyCantidad]}',
+          );
+          if (cantidad == null) {
+            throw Exception(
+              'No se pudo determinar la cantidad para la transacción con id: $id',
+            );
+          }
+          final transaccion = state.lstData.firstWhere(
+            (element) => element[EnvironmentApiRest.idServer] == id,
+            orElse: () => <String, dynamic>{},
+          );
+          if (transaccion.isEmpty) {
+            throw Exception('No se encontró la transacción con id: $id');
+          }
+          final String fecha =
+              FlutterUtilsProvider.determinaValorCampo(
+                FlutterUtilsProvider.descomponerKey(
+                  Environment.transaccionKeyFecha,
+                ),
+                transaccion[EnvironmentApiRest.data],
+              ) ??
+              '';
+          if (fechaMasNueva.isEmpty || fecha.compareTo(fechaMasNueva) > 0) {
+            fechaMasNueva = fecha;
+          }
+          final String fechaElaboracionTransaccion =
+              FlutterUtilsProvider.determinaValorCampo(
+                FlutterUtilsProvider.descomponerKey(
+                  Environment.transaccionKeyFechaElaboracion,
+                ),
+                transaccion[EnvironmentApiRest.data],
+              ) ??
+              '';
+          if (fechaElaboracion.isEmpty ||
+              fechaElaboracionTransaccion.compareTo(fechaElaboracion) < 0) {
+            fechaElaboracion = fechaElaboracionTransaccion;
+          }
+          if (idPlantaEstacionado.isEmpty) {
+            idPlantaEstacionado =
+                FlutterUtilsProvider.determinaValorCampo(
+                  FlutterUtilsProvider.descomponerKey(
+                    Environment
+                        .transaccionKeyEstacionamientoInicioIdPlantaEstacionado,
+                  ),
+                  transaccion[EnvironmentApiRest.data],
+                ) ??
+                '';
+          }
+          final idDepositoTransaccion =
+              FlutterUtilsProvider.determinaValorCampo(
+                FlutterUtilsProvider.descomponerKey(
+                  Environment.transaccionKeyEstacionamientoInicioIdDeposito,
+                ),
+                transaccion[EnvironmentApiRest.data],
+              ) ??
+              '';
+          if (idDeposito.isNotEmpty && idDepositoTransaccion != idDeposito) {
+            throw Exception(
+              'No se pueden seleccionar transacciones de diferentes Depósitos para finalizar el estacionamiento de YMC',
+            );
+          }
+          idDeposito = idDepositoTransaccion;
+          final fechaTrasaccion = FlutterUtilsProvider.determinaValorCampo(
+            FlutterUtilsProvider.descomponerKey(
+              Environment.transaccionKeyFecha,
+            ),
+            transaccion[EnvironmentApiRest.data],
+          );
+          if (fechaTrasaccion != null &&
+                  ('$fechaTrasaccion'.compareTo(fechaInicio) < 0) ||
+              fechaInicio.isEmpty) {
+            fechaInicio = fechaTrasaccion;
+          }
+          final cantidadDisponible = FlutterUtilsProvider.determinaValorCampo(
+            FlutterUtilsProvider.descomponerKey(
+              Environment.transaccionKeyCantidad,
+            ),
+            transaccion[EnvironmentApiRest.data],
+          );
+          final idPropietarioTransaccion =
+              FlutterUtilsProvider.determinaValorCampo(
+                FlutterUtilsProvider.descomponerKey(
+                  Environment.transaccionKeyIdPropietario,
+                ),
+                transaccion[EnvironmentApiRest.data],
+              );
+          if (cantidadDisponible < cantidad) {
+            throw Exception(
+              'La cantidad seleccionada para la transacción con id: $id es mayor a la cantidad disponible.',
+            );
+          }
+          cantidadTotal += cantidad;
+          if (idPropietario.isNotEmpty &&
+              idPropietarioTransaccion != idPropietario) {
+            throw Exception(
+              'No se pueden seleccionar transacciones de diferentes propietarios para el estacionamiento de YMC',
+            );
+          }
+          idPropietario = idPropietarioTransaccion;
+          idsOrigen.add(id);
+        }
+        final data = state.data;
+        FlutterUtilsProvider.actualizarValorInData(
+          FlutterUtilsProvider.descomponerKey(
+            Environment.transaccionKeyIdPropietario,
+          ),
+          data[EnvironmentApiRest.data],
+          idPropietario,
+        );
+        FlutterUtilsProvider.actualizarValorInData(
+          FlutterUtilsProvider.descomponerKey(
+            Environment.transaccionKeyIdAdministrador,
+          ),
+          data[EnvironmentApiRest.data],
+          apiRest.cloudDb.dataShpProvider.idColeccionAuth,
+        );
+        FlutterUtilsProvider.actualizarValorInData(
+          FlutterUtilsProvider.descomponerKey(
+            Environment.transaccionKeyEstacionamientoFinIdPlantaEstacionado,
+          ),
+          data[EnvironmentApiRest.data],
+          idPlantaEstacionado,
+        );
+        FlutterUtilsProvider.actualizarValorInData(
+          FlutterUtilsProvider.descomponerKey(
+            Environment.transaccionKeyEstacionamientoFinIdDeposito,
+          ),
+          data[EnvironmentApiRest.data],
+          idDeposito,
+        );
+        FlutterUtilsProvider.actualizarValorInData(
+          FlutterUtilsProvider.descomponerKey(
+            Environment.transaccionKeyIdOrigen,
+          ),
+          data[EnvironmentApiRest.data],
+          idsOrigen,
+        );
+        final fechaActual = DataProviderFunc.determinaFechaActual();
+        final cantidadMeses =
+            FlutterUtilsProvider.calcularDiferenciaEnMesesEntreFechas(
+              fechaInicio,
+              fechaActual,
+            );
+        FlutterUtilsProvider.actualizarValorInData(
+          FlutterUtilsProvider.descomponerKey(
+            Environment.transaccionKeyEstacionamientoFinPeriodoEstacionamiento,
+          ),
+          data[EnvironmentApiRest.data],
+          (cantidadMeses < 0) ? 0 : cantidadMeses,
+        );
+        FlutterUtilsProvider.actualizarValorInData(
+          FlutterUtilsProvider.descomponerKey(
+            Environment.transaccionKeyCantidad,
+          ),
+          data[EnvironmentApiRest.data],
+          cantidadTotal,
+        );
+        FlutterUtilsProvider.actualizarValorInData(
+          FlutterUtilsProvider.descomponerKey(
+            Environment.transaccionKeyFechaElaboracion,
+          ),
+          data[EnvironmentApiRest.data],
+          fechaElaboracion,
+        );
+        await utilsDataApiRest.obtenerDataAdicionalRegistro(
+          state.esquema,
+          data[EnvironmentApiRest.data],
+        );
+        emit(
+          state.copyWith(
+            data: data,
+            idPropietario: idPropietario,
+            fechaMenosAntigua: fechaMasNueva,
+            listaIdCantidadParaFinalizarEstacionamiento:
+                event.listaIdCantidadParaFinalizarEstacionamiento,
+            isWorkingContinuo: true,
+          ),
+        );
+      },
+    );
+  }
+  Future<void> _onValidaEstacionamientoYmcFin(
+    OnValidaEstacionamientoYmcFin event,
+    Emitter<EstacionamientoYmcFinState> emit,
+  ) async {
+    if (!_checkColeccionIsSet(blocOnValidaEstacionamientoYmcFin)) return;
+    await _handleAction(blocOnValidaEstacionamientoYmcFin, emit, () async {
+      if (event.data.isEmpty) {
+        throw Exception('No se ha establecido el valor de data');
+      }
+      final keys = [...event.streamValue.keys];
+      utilsDataApiRest.actualizarEstructuraDatos(
+        keys,
+        '',
+        event.data[EnvironmentApiRest.data],
+        state.esquema,
+        event.streamValue,
+        event.streamCampoValue,
+      );
+      final usuarioLogueado = await DataProvider.leeUsuario(
+        utilsDataApiRest: utilsDataApiRest,
+        idUsuario: apiRest.cloudDb.dataShpProvider.idColeccionAuth,
+      );
+      final perfilUsuarioLogueado = <String>[
+        ...FlutterUtilsProvider.determinaValorCampo(
+              FlutterUtilsProvider.descomponerKey(
+                Environment.usuarioKeyPerfilUsuario,
+              ),
+              usuarioLogueado[EnvironmentApiRest.data],
+            ) ??
+            [],
+      ];
+      if (!perfilUsuarioLogueado.contains(PerfilUsuario.estacionador.valor)) {
+        throw Exception(
+          'La persona logueada no tiene un perfil válido (Estacionador) para realizar el Fin de Estacionamiento.',
+        );
+      }
+      final idAdministrador =
+          FlutterUtilsProvider.determinaValorCampo(
+            FlutterUtilsProvider.descomponerKey(
+              Environment.transaccionKeyIdAdministrador,
+            ),
+            event.data[EnvironmentApiRest.data],
+          ) ??
+          '';
+      if (idAdministrador != apiRest.cloudDb.dataShpProvider.idColeccionAuth) {
+        throw Exception(
+          'El administrador establecido no es el mismo que el usuario logueado.',
+        );
+      }
+      final producto =
+          FlutterUtilsProvider.determinaValorCampo(
+            FlutterUtilsProvider.descomponerKey(
+              Environment.transaccionKeyProducto,
+            ),
+            event.data[EnvironmentApiRest.data],
+          ) ??
+          '';
+      final tipoProducto = TipoProducto.fromString(producto);
+      if (tipoProducto != TipoProducto.yerbaMateEstacionada) {
+        throw Exception(
+          'El Producto establecido no es ${TipoProducto.yerbaMateEstacionada.descripcion}',
+        );
+      }
+      final idPropietario =
+          FlutterUtilsProvider.determinaValorCampo(
+            FlutterUtilsProvider.descomponerKey(
+              Environment.transaccionKeyIdPropietario,
+            ),
+            event.data[EnvironmentApiRest.data],
+          ) ??
+          '';
+      final firma = await DataProvider.obtieneFirmaUsuario(
+        utilsDataApiRest: utilsDataApiRest,
+        idUsuario: idPropietario,
+      );
+      if (idPropietario != state.idPropietario) {
+        throw Exception(
+          'El Propietario establecido del Lote de Yerba enviada a Estacionar no es el mismo que el Propietario de las Transacciones Seleccionadas',
+        );
+      }
+      FlutterUtilsProvider.actualizarValorInData(
+        FlutterUtilsProvider.descomponerKey(
+          Environment.transaccionKeyFirmaAutorizada,
+        ),
+        event.data[EnvironmentApiRest.data],
+        firma,
+      );
+      final lstOrigen = <String>[
+        ...FlutterUtilsProvider.determinaValorCampo(
+              FlutterUtilsProvider.descomponerKey(
+                Environment.transaccionKeyIdOrigen,
+              ),
+              event.data[EnvironmentApiRest.data],
+            ) ??
+            [],
+      ];
+      for (final id in lstOrigen) {
+        final transaccion = state.lstData.firstWhere(
+          (element) => element[EnvironmentApiRest.idServer] == id,
+          orElse: () => <String, dynamic>{},
+        );
+        if (transaccion.isEmpty) {
+          throw Exception(
+            'Se intenta generar una transacción de YMC con Orígenes inválidos (id: $id).',
+          );
+        }
+      }
+      DataProviderFunc.validaCantidadPrecio(
+        data: event.data,
+        validarPrecio: false,
+      );
+      final String fecha =
+          FlutterUtilsProvider.determinaValorCampo(
+            FlutterUtilsProvider.descomponerKey(
+              Environment.transaccionKeyFecha,
+            ),
+            event.data[EnvironmentApiRest.data],
+          ) ??
+          '';
+      CloudDb.logDebug(
+        '$fecha ... ${state.fechaMenosAntigua} Mayor:==> ${(fecha.compareTo(state.fechaMenosAntigua) < 0)}',
+      );
+      if (fecha.compareTo(state.fechaMenosAntigua) < 0) {
+        throw Exception(
+          'Se intenta generar una Transaccion con fecha Anterior a las transacciones de Origen',
+        );
+      }
+      final validacion = {
+        ...await utilsDataApiRest.validaDataInMap(
+          esquema: state.esquema,
+          mapaActualizado: {...event.data[EnvironmentApiRest.data]},
+        ),
+      };
+      final error = validacion.containsKey(EnvironmentApiRest.dataNOk)
+          ? validacion[EnvironmentApiRest.error]
+          : '';
+      log('Error ($blocOnValidaEstacionamientoYmcFin): $error');
+      if (error.isNotEmpty) {
+        emit(state.copyWith(error: error, data: null));
+      } else {
+        emit(state.copyWith(error: '', data: event.data, lstOrigen: lstOrigen));
+      }
+    });
+  }
+  Future<void> _onGuardarEstacionamientoYmcFin(
+    OnGuardarEstacionamientoYmcFin event,
+    Emitter<EstacionamientoYmcFinState> emit,
+  ) async {
+    if (!_checkColeccionIsSet(blocOnGuardarEstacionamientoYmcFin)) return;
+    await _handleAction(blocOnGuardarEstacionamientoYmcFin, emit, () async {
+      if (state.data.isEmpty) {
+        throw Exception('No se ha establecido el valor de data');
+      }
+      final data = {...state.data};
+      final dataToObjBox = ColeccionObjBox(
+        coleccion: state.coleccion,
+        idServer: data[EnvironmentApiRest.idServer],
+        idMobile: data[EnvironmentApiRest.idMobile],
+        data: jsonEncode(data[EnvironmentApiRest.data]),
+        dataOriginal: data[EnvironmentApiRest.dataOriginal],
+        estado: data[EnvironmentApiRest.estado],
+        creadoEl: data[EnvironmentApiRest.creadoEl],
+        idAuth: data[EnvironmentApiRest.idAuth],
+        coleccionAuth: Environment.origenColeccion,
+        eTransfer: data[EnvironmentApiRest.eTransfer],
+      );
+      if (dataToObjBox.idServer.isNotEmpty) {
+        throw Exception(
+          'No se puede guardar un registro que ya ha sido guardado',
+        );
+      }
+      final response = await apiRest.guardar(
+        data: dataToObjBox,
+        versionData: '1',
+        idFuncionBackend: state.idFuncionBackend,
+        dataAdicionalBody: {
+          Environment.transaccionesOrigen:
+              state.listaIdCantidadParaFinalizarEstacionamiento,
+        },
+      );
+      if (!response.containsKey(EnvironmentApiRest.dataOk)) {
+        throw Exception(response[EnvironmentApiRest.error]);
+      }
+      final bool dataAtomica =
+          response[EnvironmentApiRest.dataAtomica] ?? false;
+      final lstData = state.lstData.where((item) {
+        final id = item[EnvironmentApiRest.idServer] ?? '';
+        return id.isNotEmpty && !state.lstOrigen.contains(id);
+      }).toList();
+      emit(
+        state.copyWith(
+          data: data,
+          lstData: lstData,
+          lstOrigen: [],
+          dataAtomica: dataAtomica
+              ? response[EnvironmentApiRest.data]
+              : ColeccionObjBox(),
+          msj: dataAtomica
+              ? 'La Actualización se encuentra en proceso ...Aguarde...'
+              : 'Registro guardado correctamente',
+        ),
+      );
+    });
+  }
+  Future<void> _onFinalizaIsWorkingContinuoYmcFin(
+    OnFinalizaIsWorkingContinuoYmcFin event,
+    Emitter<EstacionamientoYmcFinState> emit,
+  ) async {
+    await _handleAction(blocOnFinalizaIsWorkingContinuoYmcFin, emit, () async {
+      emit(state.copyWith(isWorkingContinuo: false));
+    });
+  }
+  Future<void> _onFiltrarPorFecha(
+    OnFiltrarPorFecha event,
+    Emitter<EstacionamientoYmcFinState> emit,
+  ) async {
+    await _handleAction('OnFiltrarPorFecha', emit, () async {
+      final Map<String, dynamic> paramsPrestablecidos = {};
+      paramsPrestablecidos[Environment.transaccionKeyIdAdministrador] =
+          apiRest.cloudDb.dataShpProvider.idColeccionAuth;
+      paramsPrestablecidos[Environment.transaccionKeyProducto] =
+          TipoProducto.yerbaMateCanchada.valor;
+      paramsPrestablecidos[Environment.transaccionKeyEstadoProcesamiento] =
+          ProcesosIndustriales.estacionamientoInicio.clave;
+      paramsPrestablecidos[EnvironmentApiRest.estado] =
+          EstadoRegistro.activo.valor;
+      final Map<String, dynamic> query = {
+        ...paramsPrestablecidos,
+        ...state.paginado.params,
+      };
+      final (
+        :params,
+        :limit,
+        :paginacionModel,
+        :skipActual,
+        :argsLocalBD,
+      ) = await utilsDataApiRest.establecerParametrosConsulta(
+        operador: OperadorLogicoMongo.and,
+        esquema: state.esquema,
+        paramsConsulta: query,
+        avanPage: AvanPage.initial,
+        paginado: state.paginado,
+        soloColeccionesOrigen: true,
+        origenColeccion: Environment.origenColeccion,
+      );
+      final (:rtaConsultaApi, :lstData) = await utilsDataApiRest
+          .obtenerDataBloc(
+            esquema: state.esquema,
+            params: Environment.consultaFecha(
+              fDesde: event.fdesde,
+              fHasta: event.fhasta,
+              paramsConsulta: params,
+            ),
+            limit: limit,
+            skipActual: skipActual,
+            argsLocalBD: argsLocalBD,
+            coleccion: state.coleccion,
+          );
+      final updatedPaginado = paginacionModel.copyWith(
+        limit: limit,
+        totalItems: rtaConsultaApi[EnvironmentApiRest.totalItems],
+        subTotal: (limit * skipActual) + lstData.length,
+        skip: (rtaConsultaApi[EnvironmentApiRest.data].isNotEmpty)
+            ? skipActual
+            : null,
+      );
+      final lstDataActualizada = utilsDataApiRest.formateaRespuesta(
+        lstData,
+        state.esquema,
+      );
+      log(lstDataActualizada.toString());
+      emit(
+        state.copyWith(
+          lstData: lstDataActualizada,
+          paginado: updatedPaginado,
+          fDesde: event.fdesde,
+          fHasta: event.fhasta,
+        ),
+      );
+    });
+  }
+}

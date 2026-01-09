@@ -1,0 +1,428 @@
+#!/usr/bin/env bash
+# build_apk_in_ubuntu - Script inteligente para compilación APK Flutter
+# Gestiona automáticamente las dependencias según plataforma objetivo (-rm para mobile)
+
+set -euo pipefail
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Colores para output
+# ──────────────────────────────────────────────────────────────────────────────
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+NC='\033[0m' # No Color
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Funciones de logging
+# ──────────────────────────────────────────────────────────────────────────────
+log_info() {
+    echo -e "${BLUE}[INFO]${NC} $1"
+}
+
+log_success() {
+    echo -e "${GREEN}[SUCCESS]${NC} $1"
+}
+
+log_warning() {
+    echo -e "${YELLOW}[WARNING]${NC} $1"
+}
+
+log_error() {
+    echo -e "${RED}[ERROR]${NC} $1"
+}
+
+log_header() {
+    echo -e "\n${CYAN}═══ $1 ═══${NC}"
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función para verificar prerrequisitos
+# ──────────────────────────────────────────────────────────────────────────────
+check_prerequisites() {
+    log_header "VERIFICANDO PRERREQUISITOS"
+    
+    # Verificar si estamos en un proyecto Flutter
+    if [[ ! -f "pubspec.yaml" ]]; then
+        log_error "No se encontró pubspec.yaml. ¿Estás en la raíz del proyecto Flutter?"
+        exit 1
+    fi
+    
+    # Verificar si existe README.md
+    if [[ ! -f "README.md" ]]; then
+        log_error "No se encontró README.md necesario para obtener referencias de dependencias"
+        exit 1
+    fi
+    
+    # Verificar Flutter
+    if ! command -v flutter > /dev/null; then
+        log_error "Flutter no está instalado o no está en el PATH"
+        exit 1
+    fi
+    
+    log_success "Prerrequisitos verificados correctamente"
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función para extraer versión del pubspec.yaml
+# ──────────────────────────────────────────────────────────────────────────────
+get_version_from_pubspec() {
+    local version=$(grep -E '^version:' pubspec.yaml | awk '{print $2}')
+    if [[ -z "$version" ]]; then
+        log_error "No se pudo extraer la versión de pubspec.yaml"
+        exit 1
+    fi
+    echo "$version"
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función para verificar rama de dependencias (simplificada)
+# ──────────────────────────────────────────────────────────────────────────────
+check_dependency_branch() {
+    if grep -q "ref:.*-rw" pubspec.yaml; then
+        echo "web"
+    elif grep -q "ref:.*-rm" pubspec.yaml; then
+        echo "mobile"
+    else
+        echo "mixed"
+    fi
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función para cambiar a dependencias mobile (-rm)
+# ──────────────────────────────────────────────────────────────────────────────
+switch_to_mobile_dependencies() {
+    log_info "🔄 Cambiando dependencias a rama mobile (-rm)..."
+    
+    # Crear backup del pubspec.yaml
+    cp pubspec.yaml pubspec.yaml.backup
+    log_info "Backup creado: pubspec.yaml.backup"
+    
+    # Cambios específicos basados en README.md para mobile
+    sed -i 's/ref: rc-3\.3\.1-rw/ref: rc-3.3.1-rm/' pubspec.yaml  # api_rest_flutter
+    sed -i 's/ref: rc-4\.0\.0-rw/ref: rc-4.0.0-rm/' pubspec.yaml  # auth_api_rest
+    sed -i 's/ref: rc-1\.2\.2-rw/ref: rc-1.2.2-rm/' pubspec.yaml  # flutter_crud_esquemas_dynamicos
+    sed -i 's/ref: rc-1\.6\.2-rw/ref: rc-1.7.0-rm/' pubspec.yaml  # flutter_tflite (cambio de versión también)
+    sed -i 's/ref: rc-1\.6\.2-rm/ref: rc-1.7.0-rm/' pubspec.yaml  # flutter_tflite (actualizar versión)
+    sed -i 's/ref: rc-1\.2\.0-rw/ref: rc-1.2.0-rm/' pubspec.yaml  # funciones_servicios_dart_flutter
+    
+    log_success "✅ Dependencias cambiadas a rama mobile (-rm)"
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función para verificar dependencias con sufijo específico en pubspec.yaml
+# ──────────────────────────────────────────────────────────────────────────────
+check_dependencies_platform() {
+    local target_suffix="$1"
+    log_info "Verificando dependencias para sufijo: $target_suffix"
+    
+    # Buscar dependencias Git con ref que termine en el sufijo especificado
+    local count=$(grep -c "ref:.*${target_suffix}$" pubspec.yaml || true)
+    
+    log_info "Dependencias encontradas con sufijo $target_suffix: $count"
+    
+    if [[ $count -gt 0 ]]; then
+        log_success "Dependencias ya configuradas para plataforma correcta"
+        return 0
+    else
+        log_warning "Dependencias no están configuradas para la plataforma correcta"
+        return 1
+    fi
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función para extraer referencias de dependencias del README.md
+# ──────────────────────────────────────────────────────────────────────────────
+parse_readme_dependencies() {
+    local target_suffix="$1"  # -rw o -rm
+    local target_platform=""
+    
+    if [[ "$target_suffix" == "-rw" ]]; then
+        target_platform="web"
+    elif [[ "$target_suffix" == "-rm" ]]; then
+        target_platform="mobile"
+    else
+        log_error "Sufijo no válido: $target_suffix"
+        return 1
+    fi
+    
+    log_info "Extrayendo dependencias para plataforma: $target_platform"
+    
+    # Crear array asociativo para almacenar dependencias
+    declare -A readme_deps
+    
+    # Parsear el README.md para extraer las dependencias
+    local in_deps_section=false
+    local current_dep=""
+    
+    while IFS= read -r line; do
+        # Detectar inicio de sección de dependencias con ramas específicas
+        if [[ "$line" =~ ^####.*Dependencias\ con\ Ramas\ Específicas ]]; then
+            in_deps_section=true
+            continue
+        fi
+        
+        # Detectar fin de sección
+        if [[ "$in_deps_section" == true && "$line" =~ ^#### ]]; then
+            break
+        fi
+        
+        if [[ "$in_deps_section" == true ]]; then
+            # Buscar nombre de dependencia
+            if [[ "$line" =~ ^([a-zA-Z_][a-zA-Z0-9_]*):$ ]]; then
+                current_dep="${BASH_REMATCH[1]}"
+            fi
+            
+            # Buscar la referencia para la plataforma específica
+            if [[ -n "$current_dep" && "$line" =~ ^[[:space:]]*${target_platform}:[[:space:]]*(.+)$ ]]; then
+                local ref_value="${BASH_REMATCH[1]}"
+                # Limpiar espacios y comentarios
+                ref_value=$(echo "$ref_value" | sed 's/#.*$//' | xargs)
+                readme_deps["$current_dep"]="$ref_value"
+                log_info "Encontrada dependencia: $current_dep -> $ref_value"
+            fi
+        fi
+    done < README.md
+    
+    # Verificar que encontramos dependencias
+    if [[ ${#readme_deps[@]} -eq 0 ]]; then
+        log_error "No se encontraron dependencias en README.md para la plataforma $target_platform"
+        return 1
+    fi
+    
+    # Exportar las dependencias encontradas
+    for dep in "${!readme_deps[@]}"; do
+        echo "$dep:${readme_deps[$dep]}"
+    done
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función para actualizar dependencias en pubspec.yaml
+# ──────────────────────────────────────────────────────────────────────────────
+update_dependencies() {
+    local target_suffix="$1"
+    
+    log_info "Actualizando dependencias para sufijo: $target_suffix"
+    
+    # Obtener dependencias del README
+    local readme_deps_raw
+    if ! readme_deps_raw=($(parse_readme_dependencies "$target_suffix")); then
+        log_error "Error al parsear dependencias del README.md"
+        return 1
+    fi
+    
+    declare -A readme_deps
+    
+    # Convertir array a asociativo
+    for dep_info in "${readme_deps_raw[@]}"; do
+        local dep_name="${dep_info%:*}"
+        local dep_ref="${dep_info#*:}"
+        readme_deps["$dep_name"]="$dep_ref"
+    done
+    
+    if [[ ${#readme_deps[@]} -eq 0 ]]; then
+        log_error "No se encontraron dependencias en README.md para la plataforma"
+        return 1
+    fi
+    
+    # Crear backup del pubspec.yaml
+    cp pubspec.yaml pubspec.yaml.backup
+    log_info "Backup creado: pubspec.yaml.backup"
+    
+    # Actualizar cada dependencia encontrada en el pubspec.yaml
+    local updated_count=0
+    for dep_name in "${!readme_deps[@]}"; do
+        local new_ref="${readme_deps[$dep_name]}"
+        
+        # Verificar si la dependencia existe en pubspec.yaml
+        if grep -q "^  ${dep_name}:" pubspec.yaml; then
+            log_info "Actualizando $dep_name a ref: $new_ref"
+            
+            # Usar sed para actualizar la referencia
+            # Buscar la dependencia y actualizar solo su ref
+            sed -i "/^  ${dep_name}:/,/^  [a-zA-Z]/ {
+                /ref:/ s|ref: .*|ref: ${new_ref}|
+            }" pubspec.yaml
+            
+            ((updated_count++))
+        else
+            log_warning "Dependencia $dep_name no encontrada en pubspec.yaml"
+        fi
+    done
+    
+    if [[ $updated_count -gt 0 ]]; then
+        log_success "Se actualizaron $updated_count dependencias en pubspec.yaml"
+        return 0
+    else
+        log_error "No se pudo actualizar ninguna dependencia"
+        return 1
+    fi
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función para validar éxito de la compilación APK
+# ──────────────────────────────────────────────────────────────────────────────
+validate_apk_build_success() {
+    local apk_path="$1"
+    log_info "🔍 Validando éxito de compilación APK..."
+    
+    # Verificar que el archivo APK fue creado
+    if [[ -f "$apk_path" ]]; then
+        local apk_size=$(stat -f%z "$apk_path" 2>/dev/null || stat -c%s "$apk_path" 2>/dev/null || echo "0")
+        # APK debe ser mayor a 10MB para ser considerado válido
+        if [[ $apk_size -gt 10485760 ]]; then  # > 10MB
+            log_success "✅ Compilación APK exitosa: $apk_path ($(numfmt --to=iec $apk_size 2>/dev/null || echo "${apk_size} bytes"))"
+            return 0
+        else
+            log_error "❌ Archivo APK muy pequeño ($apk_size bytes), posible error en compilación"
+            return 1
+        fi
+    else
+        log_error "❌ No se generó el archivo APK de salida: $apk_path"
+        return 1
+    fi
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función para compilar APK (basada en el script original)
+# ──────────────────────────────────────────────────────────────────────────────
+build_apk() {
+    local version="$1"
+    local safe_version="${version//+/_}"
+    local timestamp=$(date '+%Y%m%d_%H%M%S')
+    
+    # Separar build name y build number
+    local build_name
+    local build_number
+    
+    if [[ "$version" == *"+"* ]]; then
+        build_name=${version%%+*}   # 1.2.3
+        build_number=${version##*+} # 4
+    else
+        build_name=$version         # 1.2.3
+        build_number=1              # fallback
+    fi
+    
+    log_header "INICIANDO COMPILACIÓN APK"
+    log_info "Versión: $version"
+    log_info "Build Name: $build_name"
+    log_info "Build Number: $build_number"
+    
+    # 1. Dependencias
+    log_info "📦 Actualizando dependencias..."
+    flutter pub upgrade
+    flutter pub get
+    
+    # 2. Compilar APK (inyectando versión)
+    log_info "🔧 Compilando APK (name=$build_name, number=$build_number)…"
+    flutter build apk \
+      --release \
+      --no-tree-shake-icons \
+      --build-name="$build_name" \
+      --build-number="$build_number" \
+      --dart-define=APP_VERSION="$version" \
+      2>&1 | grep --line-buffered -E 'Building|Built|Succeeded|FAIL|Error|Exception' || true
+    
+    # Verificar que el build fue exitoso
+    local apk_orig="build/app/outputs/flutter-apk/app-release.apk"
+    if [[ ! -f "$apk_orig" ]]; then
+        log_error "La compilación APK falló - no se encontró $apk_orig"
+        return 1
+    fi
+    
+    # 3. Renombrar resultado
+    local apk_new="build/app/outputs/flutter-apk/cetym_app_${safe_version}_${timestamp}.apk"
+    
+    mv -f "$apk_orig" "$apk_new"
+    
+    # 4. Validar éxito del build
+    if validate_apk_build_success "$apk_new"; then
+        log_success "✅ APK listo: $apk_new"
+        
+        # Abrir directorio de salida
+        if command -v xdg-open > /dev/null; then
+            xdg-open "$(dirname "$apk_new")" >/dev/null 2>&1 &
+        fi
+        
+        return 0
+    else
+        log_error "❌ La validación del APK falló"
+        return 1
+    fi
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función para restaurar backup en caso de error
+# ──────────────────────────────────────────────────────────────────────────────
+restore_backup() {
+    if [[ -f "pubspec.yaml.backup" ]]; then
+        log_warning "Restaurando pubspec.yaml desde backup..."
+        mv pubspec.yaml.backup pubspec.yaml
+        log_info "Backup restaurado"
+    fi
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Función principal
+# ──────────────────────────────────────────────────────────────────────────────
+main() {
+    log_header "BUILD APK UBUNTU - Script Inteligente"
+    
+    # Verificar prerrequisitos
+    check_prerequisites
+    
+    # Obtener versión
+    local version=$(get_version_from_pubspec)
+    log_info "🔖 Versión detectada: $version"
+    
+    # Configurar trap para limpiar en caso de error
+    trap restore_backup EXIT
+    
+# ──────────────────────────────────────────────────────────────────────────────
+    # 0.1. Validación de ramas de dependencias para compilación mobile
+    # ──────────────────────────────────────────────────────────────────────────────
+    log_header "VALIDACIÓN DE DEPENDENCIAS PARA MOBILE"
+    log_info "🔍 Verificando ramas de dependencias..."
+    
+    local current_branch=$(check_dependency_branch)
+    
+    case "$current_branch" in
+        "mobile")
+            log_success "✅ Dependencias ya están en rama mobile (-rm) - Procediendo con compilación..."
+            ;;
+        "web")
+            log_warning "⚠️  Dependencias en rama web (-rw) detectadas"
+            log_info "📖 Consultando README.md para referencias mobile y cambiando automáticamente..."
+            switch_to_mobile_dependencies
+            log_info "🔄 Proceso actualizado con dependencias mobile..."
+            ;;
+        "mixed")
+            log_warning "⚠️  Dependencias en estado mixto - Normalizando a rama mobile..."
+            switch_to_mobile_dependencies
+            ;;
+    esac
+    
+    # Ejecutar build
+    if build_apk "$version"; then
+        log_header "BUILD COMPLETADO EXITOSAMENTE"
+        log_success "🎉 ¡Build APK completado exitosamente!"
+        
+        # Limpiar backup si todo salió bien
+        if [[ -f "pubspec.yaml.backup" ]]; then
+            rm pubspec.yaml.backup
+            log_info "Backup removido exitosamente"
+        fi
+        
+        # Desactivar trap
+        trap - EXIT
+    else
+        log_error "Error durante la compilación APK"
+        exit 1
+    fi
+}
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Ejecutar función principal
+# ──────────────────────────────────────────────────────────────────────────────
+main "$@"
